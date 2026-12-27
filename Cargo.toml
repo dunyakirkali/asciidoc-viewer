@@ -8,11 +8,14 @@ publish = false
 default = ["desktop"]
 # Keep parser checks runnable without the system graphics toolchain.
 desktop = ["dep:gpui"]
+# Headless experiment using the event type accepted by Zed's Markdown parser.
+zed-adapter = ["dep:pulldown-cmark"]
 
 [dependencies]
 asciidoc-parser = "=0.31.2"
 gpui = { version = "=0.2.2", optional = true, default-features = false, features = ["font-kit", "runtime_shaders"] }
 url = "=2.5.8"
+pulldown-cmark = { version = "=0.13.6", optional = true, default-features = false }
 
 [[bin]]
 name = "asciidoc-viewer"
@@ -27,3 +30,8 @@ path = "examples/parser_gate.rs"
 name = "viewer_gate"
 path = "examples/viewer_gate.rs"
 required-features = ["desktop"]
+
+[[example]]
+name = "zed_event_gate"
+path = "examples/zed_event_gate.rs"
+required-features = ["zed-adapter"]
