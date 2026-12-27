@@ -9,6 +9,13 @@ use asciidoc_parser::{
 };
 use url::Url;
 
+mod source_map;
+use source_map::SourceIndex;
+pub use source_map::{Precision, SourceRange};
+
+#[cfg(feature = "zed-adapter")]
+pub mod zed_adapter;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Kind {
     Heading(usize),
@@ -20,6 +27,7 @@ pub enum Kind {
 
 #[derive(Clone, Debug, Default)]
 pub struct Run {
+    pub source: Option<SourceRange>,
     pub text: String,
     pub bold: bool,
     pub italic: bool,
@@ -29,6 +37,7 @@ pub struct Run {
 
 #[derive(Debug, Default)]
 pub struct Row {
+    pub source: SourceRange,
     pub kind: Kind,
     pub runs: Vec<Run>,
     pub indent: usize,
@@ -46,7 +55,9 @@ impl Preview {
         Self {
             rows: vec![Row {
                 kind: Kind::Raw,
+                source: SourceRange::exact(0..source.len()),
                 runs: vec![Run {
+                    source: Some(SourceRange::exact(0..source.len())),
                     text: source.into(),
                     ..Run::default()
                 }],
@@ -143,52 +154,45 @@ fn parse_document(source: &str) -> Preview {
         );
     }
 
+    let index = SourceIndex::new(source);
     let mut preview = Preview {
         diagnostics,
         ..Preview::default()
     };
     if let (Some(title), Some(span)) = (document.doctitle(), document.header().title_source()) {
-        heading(title, span, 1, source, &document, &mut preview);
+        heading(title, span, 1, &index, &document, &mut preview);
     }
     for block in document.child_blocks() {
-        append(block, source, &document, 0, None, &mut preview);
+        append(block, &index, &document, 0, None, &mut preview);
     }
     preview.diagnostics.dedup();
     preview
-}
-
-fn raw_lines(source: &str, document: &Document<'_>, span: Span<'_>) -> String {
-    if span.data().is_empty() {
-        return String::new();
-    }
-    let start = document.origin_of(span).line;
-    let last = span.line() + span.data().bytes().filter(|byte| *byte == b'\n').count();
-    let end = document.source_map().origin_at(last, 1).line;
-    // ponytail: O(n) source scan per raw block; index line starts if profiling warrants it.
-    source
-        .split_inclusive('\n')
-        .skip(start.saturating_sub(1))
-        .take(end.saturating_sub(start) + 1)
-        .collect()
 }
 
 fn heading(
     title: &str,
     span: Span<'_>,
     level: usize,
-    source: &str,
+    source: &SourceIndex<'_>,
     document: &Document<'_>,
     preview: &mut Preview,
 ) {
     let (kind, text) = if title.contains(['<', '&']) {
         preview.diagnostics.push("Rich titles need a public inline-tree accessor from the processor; showing their source.".into());
-        (Kind::Raw, raw_lines(source, document, span))
+        (Kind::Raw, source.raw_lines(document, span))
     } else {
         (Kind::Heading(level), title.into())
     };
+    let range = if kind == Kind::Raw {
+        source.lines(document, span)
+    } else {
+        source.span(document, span)
+    };
     preview.rows.push(Row {
         kind,
+        source: source.lines(document, span),
         runs: vec![Run {
+            source: Some(range),
             text,
             ..Run::default()
         }],
@@ -198,7 +202,7 @@ fn heading(
 
 fn append(
     block: &Block<'_>,
-    source: &str,
+    source: &SourceIndex<'_>,
     document: &Document<'_>,
     indent: usize,
     marker: Option<String>,
@@ -209,10 +213,12 @@ fn append(
     {
         preview.rows.push(Row {
             kind: Kind::Raw,
+            source: source.lines(document, block.span()),
             indent,
             marker,
             runs: vec![Run {
-                text: raw_lines(source, document, block.span()),
+                source: Some(source.lines(document, block.span())),
+                text: source.raw_lines(document, block.span()),
                 ..Run::default()
             }],
         });
@@ -231,10 +237,12 @@ fn append(
     if let Some(content) = listing {
         preview.rows.push(Row {
             kind: Kind::Code,
+            source: source.lines(document, block.span()),
             indent,
             marker,
             runs: vec![Run {
-                text: raw_lines(source, document, content),
+                source: Some(source.span(document, content)),
+                text: source.raw_lines(document, content),
                 ..Run::default()
             }],
         });
@@ -284,6 +292,7 @@ fn append(
         Block::Simple(paragraph) if paragraph.resolved_context().as_ref() == "paragraph" => {
             preview.rows.push(Row {
                 kind: Kind::Paragraph,
+                source: source.span(document, block.span()),
                 indent,
                 marker,
                 runs: inlines(
@@ -297,10 +306,12 @@ fn append(
         Block::DocumentAttribute(_) => {}
         _ => preview.rows.push(Row {
             kind: Kind::Raw,
+            source: source.lines(document, block.span()),
             indent,
             marker,
             runs: vec![Run {
-                text: raw_lines(source, document, block.span()),
+                source: Some(source.lines(document, block.span())),
+                text: source.raw_lines(document, block.span()),
                 ..Run::default()
             }],
         }),
@@ -309,12 +320,13 @@ fn append(
 
 fn inlines(
     nodes: &[InlineNode<'_>],
-    source: &str,
+    source: &SourceIndex<'_>,
     document: &Document<'_>,
     style: &Run,
 ) -> Vec<Run> {
     let mut runs = Vec::new();
     for node in nodes {
+        let origin = source.span(document, node.span());
         match node {
             InlineNode::Text { value, .. }
             | InlineNode::Raw {
@@ -323,6 +335,7 @@ fn inlines(
                 ..
             } => {
                 runs.push(Run {
+                    source: Some(origin),
                     text: value.to_string(),
                     ..style.clone()
                 });
@@ -332,6 +345,7 @@ fn inlines(
                 ..
             } => {
                 runs.push(Run {
+                    source: Some(origin),
                     text: character.to_string(),
                     ..style.clone()
                 });
@@ -341,6 +355,7 @@ fn inlines(
                 ..
             } => {
                 runs.push(Run {
+                    source: Some(origin),
                     text: (*text).into(),
                     ..style.clone()
                 });
@@ -364,7 +379,9 @@ fn inlines(
                     == Fidelity::Synthetic(Transform::SecureLinkRewrite) =>
             {
                 runs.push(Run {
-                    text: raw_lines(source, document, reference.span())
+                    source: Some(source.lines(document, reference.span())),
+                    text: source
+                        .raw_lines(document, reference.span())
                         .trim_end_matches(['\r', '\n'])
                         .into(),
                     monospace: true,
@@ -381,6 +398,7 @@ fn inlines(
                 };
                 if reference.children.is_empty() {
                     runs.push(Run {
+                        source: Some(origin),
                         text: reference.target.to_string(),
                         ..style
                     });
@@ -389,10 +407,12 @@ fn inlines(
                 }
             }
             InlineNode::LineBreak { .. } => runs.push(Run {
+                source: Some(origin),
                 text: "\n".into(),
                 ..style.clone()
             }),
             _ => runs.push(Run {
+                source: Some(origin),
                 text: node.span().data().into(),
                 monospace: true,
                 ..Run::default()

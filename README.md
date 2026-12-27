@@ -71,3 +71,16 @@ Actual OS input delivery, browser activation, VoiceOver, sustained responsivenes
 - [Design, acceptance checks, and limitations](docs/design.md)
 - [Processor and GPUI research](docs/research.md)
 - [Glossary](GLOSSARY.md)
+
+## Zed preview experiment
+
+The optional source-mapped event adapter tests whether the existing parser
+can feed the same event interface used by Zed's native Markdown renderer.
+It does not build Zed or add a preview pane to the extension.
+
+```sh
+cargo test --locked --no-default-features --features zed-adapter
+cargo run --locked --no-default-features --features zed-adapter --example zed_event_gate
+```
+
+See the [draft upstream proposal and integration notes](docs/zed-preview-proposal.md).
